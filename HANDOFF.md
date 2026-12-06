@@ -7,6 +7,20 @@ Plan file: `~/.claude/plans/system-reminder-message-sent-at-sat-enchanted-dragon
 (Phase 1 — the single-tenant month-end-close engine, built 2026-06-13 — is COMPLETE & TESTED and is
 the foundation this builds on; its details live in git history + the GBrain project page.)
 
+## Update 2026-12-06 (sync retry fix)
+- **Done:** PR #8 landed on master (26d4922). A failed fetch no longer stops the feed: `error` connections
+  are retried every run, one email after 3 failed runs in a row. See `docs/decisions/0006-...md`.
+  Connection 7 was reset to `active` by hand and synced; data runs through 2026-12-06.
+- **State:** master clean, 238 tests green, tsc clean. `feat/bridge-auto-reauth` is already on master
+  (patch-equal to c664894); the local branch is stale.
+- **Next:** nothing owed on the sync. Possible follow-up: a staleness check on newest transaction date.
+- **Waiting on Ariel:** Marcus by Goldman Sachs re-auth at the SimpleFIN Bridge (sign-in has a robot
+  check). Treasury Direct ID.me link.
+- **Decisions:** `error` is syncable, `login_required` is not (live; premise: non-auth errors are transient).
+- **Invariants:** a connection never leaves the nightly run except by `login_required`.
+- **Unverified claims:** the "Feed down" email actually sends. Prove with three failing runs against a
+  bad `--url`, or read `escalate()` output in `logs/` after a real outage.
+
 ## Locked decisions
 1. Both tenancies in parallel (Ariel's instance + multi-tenant SKU)
 2. Web app + mobile PWA (Next.js/React, installable, Web Push)
