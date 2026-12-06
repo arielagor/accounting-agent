@@ -1,6 +1,6 @@
 /**
  * Nightly read-only transaction sync. Acquires a node lock, loads .env, and for
- * each active connection: lists accounts (upsert), pulls transactions incrementally
+ * each syncable connection: lists accounts (upsert), pulls transactions incrementally
  * and UPSERTs them (idempotent by dedup_key — re-runs never double-ingest). An
  * auth-class failure (expired link) or an aggregator warning (e.g. a bank needing
  * re-auth) is retried MAX_ATTEMPTS times before that ONE connection is paused /
@@ -22,17 +22,13 @@ import { decryptSecret } from "../src/lib/token-store.js";
 import { getProvider, type ProviderName } from "../src/providers/index.js";
 import { buildMailCoreTransport, MAIL_SYSTEMS } from "../src/lib/digest.js";
 import type { ProviderTransaction } from "../src/core/types.js";
+import { OUTAGE_ALERT_AT, SYNCABLE_STATUSES, runAttempts, shouldAlertOutage } from "../src/lib/sync-attempts.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 function arg(flag: string): string | undefined {
   const i = process.argv.indexOf(flag);
   return i >= 0 ? process.argv[i + 1] : undefined;
-}
-
-function isAuthError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /\b(401|403)\b|auth|forbidden|unauthor|login.required/i.test(msg);
 }
 
 interface ConnRow {
@@ -208,7 +204,7 @@ async function main(): Promise<void> {
   try {
     const conns = await sql<ConnRow[]>`
       SELECT id, tenant_id, provider, institution_name, access_token_enc, sync_cursor
-      FROM acct_connections WHERE status = 'active'`;
+      FROM acct_connections WHERE status IN ${sql([...SYNCABLE_STATUSES])}`;
     for (const conn of conns) {
       let accessToken: string;
       try {
@@ -223,32 +219,53 @@ async function main(): Promise<void> {
       // MAX_ATTEMPTS times, RETRY_DELAY_MS apart, and only a problem that survives
       // every attempt is emailed. Re-runs are idempotent (dedup_key), so retrying is safe.
       const name = conn.institution_name ?? "connection " + conn.id;
-      let actionable: string[] = [];
-      let authErr: unknown = null;
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        authErr = null;
-        try {
+      const { last, authErr, transientErr } = await runAttempts<string[]>({
+        maxAttempts: MAX_ATTEMPTS,
+        delayMs: RETRY_DELAY_MS,
+        sleep,
+        once: async (attempt) => {
           const r = await syncOnce(sql, conn, accessToken, sinceCursor);
           added += r.added;
           modified += r.modified;
           // We deliberately re-request the full 90-day window every run, so the bridge's
           // "date range exceeds limit ... and was capped" notice is expected and benign.
-          actionable = r.warnings.filter((w) => !/exceeds limit of \d+ days/i.test(w));
-          if (actionable.length === 0) break;
-          for (const w of actionable) warn(`connection ${conn.id} attempt ${attempt}/${MAX_ATTEMPTS}: ${w}`);
-        } catch (e) {
-          if (!isAuthError(e)) {
-            await sql`UPDATE acct_connections SET status = 'error',
-              consecutive_failures = consecutive_failures + 1 WHERE id = ${conn.id}`;
-            error(`connection ${conn.id}: sync error`, e instanceof Error ? e.message : String(e));
-            break;
-          }
-          authErr = e;
-          warn(`connection ${conn.id} attempt ${attempt}/${MAX_ATTEMPTS}: auth failure`);
-        }
-        if (attempt < MAX_ATTEMPTS) await sleep(RETRY_DELAY_MS);
-      }
+          const flagged = r.warnings.filter((w) => !/exceeds limit of \d+ days/i.test(w));
+          for (const w of flagged) warn(`connection ${conn.id} attempt ${attempt}/${MAX_ATTEMPTS}: ${w}`);
+          return flagged;
+        },
+        settled: (flagged) => flagged.length === 0,
+        onError: (attempt, kind, e) =>
+          warn(
+            `connection ${conn.id} attempt ${attempt}/${MAX_ATTEMPTS}: ${kind === "auth" ? "auth failure" : "sync error"}`,
+            e instanceof Error ? e.message : String(e),
+          ),
+      });
+      const actionable = last ?? [];
       const tried = `Tried ${MAX_ATTEMPTS} times, ${RETRY_DELAY_MS / 60000} min apart, before sending this.`;
+
+      // A network or provider failure is not a reason to stop trying: the connection stays
+      // syncable and the next run picks it up. Ariel hears once, when it has failed
+      // OUTAGE_ALERT_AT runs in a row.
+      if (transientErr) {
+        const msg = transientErr instanceof Error ? transientErr.message : String(transientErr);
+        const [row] = await sql<{ consecutive_failures: number }[]>`
+          UPDATE acct_connections SET status = 'error',
+            consecutive_failures = consecutive_failures + 1 WHERE id = ${conn.id}
+          RETURNING consecutive_failures`;
+        const failures = row?.consecutive_failures ?? 0;
+        error(`connection ${conn.id}: sync failed (${failures} run(s) in a row), will retry next run`, msg);
+        if (shouldAlertOutage(failures)) {
+          await escalate(
+            env,
+            `[ACCOUNTING] Feed down: ${name}`,
+            `The sync has failed ${OUTAGE_ALERT_AT} runs in a row. ${tried}\n\nLast error: ${msg}\n\n` +
+              `It keeps retrying every run and this is the only email about it. No data is lost: ` +
+              `the next good sync re-reads the full window.`,
+          );
+          escalations += 1;
+        }
+        continue;
+      }
 
       if (authErr) {
         await sql`UPDATE acct_connections SET status = 'login_required',
