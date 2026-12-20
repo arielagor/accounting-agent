@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { loadEnv } from "../src/lib/env.js";
 import { openSql, type Sql } from "../src/core/db.js";
 import { acquireLock } from "../src/lib/lock.js";
-import { configureLogDir, log, warn, error } from "../src/lib/log.js";
+import { configureLogDir, errorText, log, warn, error } from "../src/lib/log.js";
 import { runClose } from "../src/core/close.js";
 import { createStripeReader } from "../src/lib/stripe.js";
 import { spawnClaudeRunner, ClaudeCategorizer } from "../src/lib/llm.js";
@@ -173,10 +173,10 @@ async function main(): Promise<void> {
       const sheetUrl = await syncLiveSheet(sql, tenant, String(taxYear));
       if (sheetUrl) log(`live Sheet refreshed: ${sheetUrl}`);
     } catch (e) {
-      warn("live Sheet refresh failed:", e instanceof Error ? e.message : String(e));
+      warn("live Sheet refresh failed:", errorText(e));
     }
   } catch (e) {
-    error("close-agent crashed:", e instanceof Error ? e.message : String(e));
+    error("close-agent crashed:", errorText(e));
     process.exitCode = 1;
   } finally {
     await sql.end({ timeout: 5 });
@@ -185,6 +185,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((e) => {
-  error("close-agent fatal:", e instanceof Error ? e.message : String(e));
+  error("close-agent fatal:", errorText(e));
   process.exit(1);
 });
