@@ -9,6 +9,14 @@ import { join } from "node:path";
 
 let logDir: string | null = null;
 
+/** Text of any thrown value, never empty: a refused DB connection is an AggregateError whose message is "". */
+export function errorText(e: unknown): string {
+  if (!(e instanceof Error)) return String(e);
+  if (e.message) return e.message;
+  const inner = e instanceof AggregateError ? e.errors.map(errorText).join("; ") : "";
+  return inner || (e as NodeJS.ErrnoException).code || e.name;
+}
+
 export function configureLogDir(dir: string): void {
   logDir = dir;
   try {

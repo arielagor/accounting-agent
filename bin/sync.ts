@@ -17,7 +17,7 @@ import { dirname } from "node:path";
 import { loadEnv } from "../src/lib/env.js";
 import { openSql, type Sql } from "../src/core/db.js";
 import { acquireLock } from "../src/lib/lock.js";
-import { configureLogDir, log, warn, error } from "../src/lib/log.js";
+import { configureLogDir, errorText, log, warn, error } from "../src/lib/log.js";
 import { decryptSecret } from "../src/lib/token-store.js";
 import { getProvider, type ProviderName } from "../src/providers/index.js";
 import { buildMailCoreTransport, MAIL_SYSTEMS } from "../src/lib/digest.js";
@@ -54,7 +54,7 @@ async function escalate(env: Record<string, string>, subject: string, body: stri
       text: body,
     });
   } catch (e) {
-    warn("escalation email failed:", e instanceof Error ? e.message : String(e));
+    warn("escalation email failed:", errorText(e));
   }
 }
 
@@ -237,7 +237,7 @@ async function main(): Promise<void> {
         onError: (attempt, kind, e) =>
           warn(
             `connection ${conn.id} attempt ${attempt}/${MAX_ATTEMPTS}: ${kind === "auth" ? "auth failure" : "sync error"}`,
-            e instanceof Error ? e.message : String(e),
+            errorText(e),
           ),
       });
       const actionable = last ?? [];
@@ -300,8 +300,8 @@ async function main(): Promise<void> {
     await sql`UPDATE acct_sync_runs SET finished_at = now(), added = ${added}, modified = ${modified}, escalations = ${escalations} WHERE id = ${run!.id}`;
     log(`sync done: +${added} added, ${modified} modified, ${escalations} escalations`);
   } catch (e) {
-    await sql`UPDATE acct_sync_runs SET finished_at = now(), error = ${e instanceof Error ? e.message : String(e)} WHERE id = ${run!.id}`;
-    error("sync crashed:", e instanceof Error ? e.message : String(e));
+    await sql`UPDATE acct_sync_runs SET finished_at = now(), error = ${errorText(e)} WHERE id = ${run!.id}`;
+    error("sync crashed:", errorText(e));
   } finally {
     await sql.end({ timeout: 5 });
     lock.release();
@@ -309,6 +309,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((e) => {
-  error("sync fatal:", e instanceof Error ? e.message : String(e));
+  error("sync fatal:", errorText(e));
   process.exit(1);
 });
